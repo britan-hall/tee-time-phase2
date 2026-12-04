@@ -8,32 +8,55 @@ This document explains how to launch the API with **AWS CloudFormation** and the
 You need the **AWS CLI** installed and configured with current AWS Academy Learner Lab credentials in the `[default]` profile.
 
 
-## One-Time Setup
+## One-time setup
 
-The file `deploy/userdata.sh` is used in the deployment process, and you must change one line before you deploy.
+The instance downloads `deploy/userdata.sh` from GitHub, then clones that same repo. Both steps only work if the repo is a **public fork you own**, and `main` on that fork already contains your `REPO_URL`.
 
-* Open `deploy/userdata.sh` in Cursor or `nano`.
-* Near the top of the file you will find the line:
+**Fork**
 
-  ```
-  REPO_URL="https://github.com/YOUR_GITHUB_USERNAME/tee-time-phase2.git"
-  ```
-* Change `YOUR_GITHUB_USERNAME` to your GitHub username.
-* Commit this change to the git repo, and push it back to your GitHub account.
+* On GitHub, open the class repository and choose **Fork**.
+* Leave the repository name `tee-time-phase2`.
+* The fork's address is `https://github.com/YOUR_GITHUB_USERNAME/tee-time-phase2`.
 
-  ```
-  git add deploy/userdata.sh
-  git commit -m "set github account"
-  git push origin main
-  ```
+**Clone the fork**
 
-If the `git push` command fails, check the url of `origin` and make sure it points at your fork of the repo.
+From the directory where you keep projects:
 
-  ```
-  git remote -v
-  ```
+```bash
+git clone https://github.com/YOUR_GITHUB_USERNAME/tee-time-phase2.git
+cd tee-time-phase2
+git remote -v
+```
 
-The repository must be public. The instance downloads `deploy/userdata.sh` from GitHub and then clones the repo.
+`origin` must be your fork, not the class repository. If you already cloned the class repository, point `origin` at the fork and pull:
+
+```bash
+git remote set-url origin https://github.com/YOUR_GITHUB_USERNAME/tee-time-phase2.git
+git remote -v
+git pull origin main
+```
+
+**Set the repo the instance will clone**
+
+Open `deploy/userdata.sh`. Near the top is:
+
+```
+REPO_URL="https://github.com/YOUR_GITHUB_USERNAME/tee-time-phase2.git"
+```
+
+Replace `YOUR_GITHUB_USERNAME` with your GitHub username. Do not change the repository name `tee-time-phase2`.
+
+Commit that line and push it to `main` on your fork:
+
+```bash
+git add deploy/userdata.sh
+git commit -m "set github account"
+git push origin main
+```
+
+If `git push` is rejected, `git remote -v` is still pointing at a repository you cannot write to. Set `origin` to your fork and push again.
+
+The fork must stay public. A private fork cannot be downloaded by the instance.
 
 
 ## Create the stack
@@ -45,7 +68,7 @@ CloudFormation defines a *stack* of AWS resources. For this application we need:
 
 The file `deploy/cloudformation.yaml` specifies those resources. MySQL is installed on that instance by the user-data script. It is not a separate AWS database.
 
-From the root of your clone:
+From the root of your fork:
 
 ```bash
 aws cloudformation create-stack \
@@ -54,7 +77,7 @@ aws cloudformation create-stack \
   --parameters ParameterKey=GitHubUsername,ParameterValue=YOUR_GITHUB_USERNAME
 ```
 
-Replace `YOUR_GITHUB_USERNAME` with your GitHub username.
+Replace `YOUR_GITHUB_USERNAME` with the same GitHub username you put in `REPO_URL`. That name is the owner of the fork. The stack downloads `https://raw.githubusercontent.com/YOUR_GITHUB_USERNAME/tee-time-phase2/main/deploy/userdata.sh`.
 
 Wait until the stack finished creating:
 
@@ -96,11 +119,23 @@ The API listens on port 80. In `ui/config.js`, set `DEPLOY_URL` to `http://PUBLI
 
 ## Delete the stack
 
-When you are done with the resources this template created:
+Deleting the stack removes the EC2 instance and the security group. It does not release an Elastic IP you associated by hand, and it does not delete the website bucket.
+
+**Console**
+
+* Open **CloudFormation** in the same region where you created the stack.
+* Select the stack named `tee-time`.
+* Choose **Delete**.
+* Confirm **Delete**.
+* Wait until the stack disappears from the list, or until its status is `DELETE_COMPLETE`.
+
+**Command line**
+
+From any directory, with the same AWS credentials:
 
 ```bash
 aws cloudformation delete-stack --stack-name tee-time
 aws cloudformation wait stack-delete-complete --stack-name tee-time
 ```
 
-Deleting the stack removes the instance and the security group. It does not release an Elastic IP you associated by hand, and it does not delete the website bucket.
+The wait command finishes when the stack is gone. If delete fails, open the stack's **Events** tab in the console. The first event whose status is `DELETE_FAILED` names the resource that blocked it.
