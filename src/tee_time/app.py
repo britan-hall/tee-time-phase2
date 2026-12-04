@@ -1,12 +1,14 @@
 """JSON routes for tee times and members.
 
-Handlers check the request, call TeeTimeApp, and return JSON or HTML.
+Handlers check the request, call TeeTimeApp, and return JSON.
+Pages live in ui/ and are served separately.
 """
 
 import sys
 from datetime import date, time
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, request
+from flask_cors import CORS
 
 from tee_time.db import ClubStorage, DatabaseUnavailableError
 from tee_time.settings import ensure_settings
@@ -31,14 +33,6 @@ def _error(code: str, message: str, status: int):
 
 def _unavailable():
     return jsonify({"status": "unavailable"}), 503
-
-
-def _wants_json() -> bool:
-    """True when the client asked for JSON rather than the HTML page."""
-    return (
-        request.accept_mimetypes.best_match(["text/html", "application/json"])
-        == "application/json"
-    )
 
 
 def parse_day(raw: str | None) -> date:
@@ -145,45 +139,39 @@ def _tee_time_json(slot: TeeTimeView) -> dict:
 
 
 def create_app(tee_time_app: TeeTimeApp) -> Flask:
-    """Build the Flask app and add routes."""
+    """Build the Flask app and add routes.
+
+    Pages live in ui/ and are served separately. This app is the JSON API.
+    """
     app = Flask(__name__)
+    # Pages are a different origin. This API has no cookies and no login.
+    # send_wildcard makes the header "*", rather than echoing the caller's Origin.
+    CORS(app, origins="*", send_wildcard=True)
 
     @app.errorhandler(RequestError)
     def bad_request(exc: RequestError):
         return _error("BAD_REQUEST", str(exc), 400)
 
-    @app.get("/")
-    def times_page():
-        return render_template("times.html")
-
-    @app.get("/book")
-    def book_page():
-        return render_template("book.html")
-
     @app.get("/reserved")
-    def reserved_page():
-        if _wants_json():
-            try:
-                upcoming, past = tee_time_app.list_reserved()
-            except ServiceUnavailableError:
-                return _unavailable()
-            return jsonify(
-                {
-                    "upcoming": [_summary_json(slot) for slot in upcoming],
-                    "past": [_summary_json(slot) for slot in past],
-                }
-            ), 200
-        return render_template("reserved.html")
+    def list_reserved():
+        try:
+            upcoming, past = tee_time_app.list_reserved()
+        except ServiceUnavailableError:
+            return _unavailable()
+        return jsonify(
+            {
+                "upcoming": [_summary_json(slot) for slot in upcoming],
+                "past": [_summary_json(slot) for slot in past],
+            }
+        ), 200
 
     @app.get("/members")
-    def members_page():
-        if _wants_json():
-            try:
-                members = tee_time_app.list_members()
-            except ServiceUnavailableError:
-                return _unavailable()
-            return jsonify({"members": [_member_json(member) for member in members]}), 200
-        return render_template("members.html")
+    def list_members():
+        try:
+            members = tee_time_app.list_members()
+        except ServiceUnavailableError:
+            return _unavailable()
+        return jsonify({"members": [_member_json(member) for member in members]}), 200
 
     @app.get("/health")
     def health():

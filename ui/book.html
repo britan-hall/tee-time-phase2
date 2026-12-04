@@ -6,18 +6,18 @@
     <title>Book · Cloud Computing Country Club</title>
     <link href="https://cdn.jsdelivr.net/npm/daisyui@5" rel="stylesheet" type="text/css" />
     <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
-    <link href="/static/styles.css" rel="stylesheet" />
+    <link rel="stylesheet" href="styles.css" />
   </head>
   <body class="min-h-screen flex flex-col bg-base-200">
     <div class="navbar bg-neutral text-neutral-content border-b-4 border-primary">
       <div class="navbar-start">
-        <a href="/" class="text-lg sm:text-2xl">Cloud Computing Country Club</a>
+        <a href="index.html" class="text-lg sm:text-2xl">Cloud Computing Country Club</a>
       </div>
       <div class="navbar-end">
         <ul class="menu menu-horizontal px-1">
-          <li class="menu-active"><a href="/">Tee Times</a></li>
-          <li><a href="/reserved">Reserved</a></li>
-          <li><a href="/members">Members</a></li>
+          <li class="menu-active"><a href="index.html">Tee Times</a></li>
+          <li><a href="reserved.html">Reserved</a></li>
+          <li><a href="members.html">Members</a></li>
         </ul>
       </div>
     </div>
@@ -56,7 +56,7 @@
         </div>
 
         <div class="flex flex-col sm:flex-row sm:justify-end gap-2 mt-8">
-          <a href="/" class="btn">Cancel</a>
+          <a href="index.html" class="btn">Cancel</a>
           <button type="button" class="btn btn-primary" id="book-btn">Book</button>
         </div>
       </div>
@@ -67,6 +67,7 @@
         <p>Cloud Computing Country Club · Est. 2026</p>
       </aside>
     </footer>
+    <script src="config.js"></script>
     <script>
       const params = new URLSearchParams(window.location.search);
       const slotId = params.get("id");
@@ -135,7 +136,7 @@
       }
 
       async function loadSlot() {
-        const response = await fetch("/tee-times/" + encodeURIComponent(slotId));
+        const response = await fetch(API_BASE + "/tee-times/" + encodeURIComponent(slotId));
         const data = await response.json().catch(() => ({}));
         if (!response.ok) {
           booking.hidden = true;
@@ -154,7 +155,7 @@
           return;
         }
         const response = await fetch(
-          "/tee-times/" + encodeURIComponent(slotId) + "/bookings",
+          API_BASE + "/tee-times/" + encodeURIComponent(slotId) + "/bookings",
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },

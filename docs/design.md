@@ -1,6 +1,26 @@
 # Design
 
-This document describes the design of the Flask server and how data moves through its layers. A request follows one path:
+The browser loads HTML, CSS, and JavaScript from `ui/`. Those files call the Flask API. Flask and MySQL run on one machine. Flask does not serve the pages.
+
+
+## Pages and the API
+
+`ui/config.js` begins with `DEPLOY_URL`. Replace `YOUR_DNS_NAME` with your hostname and leave the `http://` in place. Do not add a port.
+
+When the page is served from `127.0.0.1` or `localhost`, it calls `http://127.0.0.1:5000`. That is the laptop. Any other host calls `DEPLOY_URL`.
+
+Links between pages include the `.html` suffix (`index.html`, `reserved.html`, `members.html`, `book.html?id=`). The static file server and the S3 website endpoint both serve the object key you request.
+
+A request for `/` on the API is a 404. The API serves `/health`, `/tee-times`, `/reserved`, and `/members`.
+
+The pages and the API are different origins. The browser will not let the page read the API response unless the API allows that origin. Flask sends `Access-Control-Allow-Origin: *`, so any page may call this API. This API has no login and sets no cookies, so the header does not expose a session. An API that kept a user logged in would name the one allowed origin and would not use `*`.
+
+The bucket has no CORS configuration. The header comes from Flask.
+
+
+## Flask layers
+
+A JSON request follows one path:
 
 **app.py → TeeTimeApp → ClubStorage**
 

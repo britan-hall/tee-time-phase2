@@ -6,18 +6,18 @@
     <title>Reserved · Cloud Computing Country Club</title>
     <link href="https://cdn.jsdelivr.net/npm/daisyui@5" rel="stylesheet" type="text/css" />
     <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
-    <link href="/static/styles.css" rel="stylesheet" />
+    <link rel="stylesheet" href="styles.css" />
   </head>
   <body class="min-h-screen flex flex-col bg-base-200">
     <div class="navbar bg-neutral text-neutral-content border-b-4 border-primary">
       <div class="navbar-start">
-        <a href="/" class="text-lg sm:text-2xl">Cloud Computing Country Club</a>
+        <a href="index.html" class="text-lg sm:text-2xl">Cloud Computing Country Club</a>
       </div>
       <div class="navbar-end">
         <ul class="menu menu-horizontal px-1">
-          <li><a href="/">Tee Times</a></li>
-          <li class="menu-active"><a href="/reserved">Reserved</a></li>
-          <li><a href="/members">Members</a></li>
+          <li><a href="index.html">Tee Times</a></li>
+          <li class="menu-active"><a href="reserved.html">Reserved</a></li>
+          <li><a href="members.html">Members</a></li>
         </ul>
       </div>
     </div>
@@ -43,6 +43,7 @@
         <p>Cloud Computing Country Club · Est. 2026</p>
       </aside>
     </footer>
+    <script src="config.js"></script>
     <script>
       const pageStatus = document.getElementById("page-status");
 
@@ -96,7 +97,7 @@
       }
 
       async function loadReserved() {
-        const response = await fetch("/reserved", { headers: { Accept: "application/json" } });
+        const response = await fetch(API_BASE + "/reserved", { headers: { Accept: "application/json" } });
         const data = await response.json().catch(() => ({}));
         if (!response.ok) {
           pageStatus.hidden = false;

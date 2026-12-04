@@ -101,24 +101,11 @@ def test_parse_member_id_invalid(client, payload):
             parse_member_id()
 
 
-# --- Template Route Tests ---
+# --- Pages are not served by the API ---
 
-def test_static_html_pages(client):
-    res_times = client.get("/")
-    assert res_times.status_code == 200
-
-    res_book = client.get("/book")
-    assert res_book.status_code == 200
-
-
-def test_reserved_page_html(client):
-    res = client.get("/reserved", headers={"Accept": "text/html"})
-    assert res.status_code == 200
-
-
-def test_members_page_html(client):
-    res = client.get("/members", headers={"Accept": "text/html"})
-    assert res.status_code == 200
+def test_pages_are_not_on_the_api(client):
+    assert client.get("/").status_code == 404
+    assert client.get("/book").status_code == 404
 
 
 # --- Health Endpoint ---
@@ -135,6 +122,24 @@ def test_health_unavailable(client, mock_tee_time_app):
     res = client.get("/health")
     assert res.status_code == 503
     assert res.get_json() == {"status": "unavailable"}
+
+
+def test_cors_allows_any_origin(client):
+    res = client.get("/health", headers={"Origin": "http://127.0.0.1:8080"})
+    assert res.status_code == 200
+    assert res.headers["Access-Control-Allow-Origin"] == "*"
+
+    preflight = client.options(
+        "/members",
+        headers={
+            "Origin": "http://example.s3-website-us-east-1.amazonaws.com",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "Content-Type",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers["Access-Control-Allow-Origin"] == "*"
+    assert "POST" in preflight.headers["Access-Control-Allow-Methods"]
 
 
 # --- Members API Endpoints ---
