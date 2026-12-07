@@ -1,10 +1,10 @@
 # Tee times
 
-In this implementation of the tee-time application, the `.html`, `.css`, and `.js` files are served separately from the Flask API. The Flask server and MySQL still run on the same machine.
+In this implementation of the tee-time application, the `.html`, `.css`, and `.js` files are served separately from the Flask API. On your laptop the Flask server and MySQL run on the same machine. On AWS the database is Amazon RDS (MySQL).
 
 When run locally, one web server provides the static content (`.html`, `.css`, and `.js` files) on port 8080, and a second web server runs on port 5000 to serve the API.
 
-On AWS the static content is provided by an S3 website. The API and MySQL run on a host the browser can reach.
+On AWS the static content is provided by an S3 website. The API runs on EC2, and the database runs on RDS with its password in Secrets Manager.
 
 When the JavaScript calls the API, that call is a cross-origin request. Browsers block it unless the API explicitly allows it. This project uses [`flask-cors`](https://flask-cors.readthedocs.io/en/latest/) to send those headers.
 

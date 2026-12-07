@@ -1,8 +1,7 @@
 [Unit]
 Description=Tee-time app (gunicorn)
-After=network-online.target mariadb.service
+After=network-online.target
 Wants=network-online.target
-Requires=mariadb.service
 
 [Service]
 Type=simple

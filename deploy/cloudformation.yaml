@@ -1,9 +1,11 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  Tee-time API on a single EC2 instance with a security group for SSH and HTTP.
-  The template does not create the website bucket. User data downloads
-  deploy/userdata.sh from your GitHub fork and runs it (edit REPO_URL there
-  and push before creating the stack).
+  Tee-time API on a single EC2 instance, with MySQL on Amazon RDS.
+  The database password is generated into Secrets Manager; the instance
+  reads it at startup with its instance profile. The template does not
+  create the website bucket. User data downloads deploy/userdata.sh from
+  your GitHub fork and runs it (edit REPO_URL there and push before
+  creating the stack).
 
 Parameters:
   GitHubUsername:
@@ -16,6 +18,11 @@ Parameters:
     ConstraintDescription: A GitHub username (letters, numbers, hyphens).
 
 Resources:
+  ############################################################################
+  # Security groups
+  ############################################################################
+
+  # The API instance: SSH and HTTP from anywhere.
   WebSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -35,6 +42,69 @@ Resources:
         - Key: Name
           Value: tee-time-web
 
+  # The database: MySQL (3306) only from instances in WebSecurityGroup.
+  # Nothing on the internet can reach it, even with the password.
+  DatabaseSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Tee-time database - MySQL from the API instances only
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !GetAtt WebSecurityGroup.GroupId
+          Description: MySQL from the API
+      Tags:
+        - Key: Name
+          Value: tee-time-db
+
+  ############################################################################
+  # Database
+  ############################################################################
+
+  # Secrets Manager generates the password; nobody types or commits it.
+  # The secret's value is JSON: {"username": "tee_time", "password": "..."}.
+  DatabaseSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Tee-time RDS user and password
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "tee_time"}'
+        GenerateStringKey: password
+        PasswordLength: 24
+        # RDS rejects / @ " and spaces; leaving out punctuation avoids them all.
+        ExcludePunctuation: true
+
+  # Managed MySQL. RDS creates the tee_time database; the app creates the
+  # tables on startup (CREATE TABLE IF NOT EXISTS).
+  Database:
+    Type: AWS::RDS::DBInstance
+    # Delete the database with the stack (the default would keep a snapshot).
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      Engine: mysql
+      DBInstanceClass: db.t3.micro
+      AllocatedStorage: "20"
+      StorageType: gp2
+      DBName: tee_time
+      # Read the user and password from the secret above.
+      MasterUsername: !Sub "{{resolve:secretsmanager:${DatabaseSecret}:SecretString:username}}"
+      MasterUserPassword: !Sub "{{resolve:secretsmanager:${DatabaseSecret}:SecretString:password}}"
+      VPCSecurityGroups:
+        - !GetAtt DatabaseSecurityGroup.GroupId
+      PubliclyAccessible: false
+      MultiAZ: false
+      # No automated backups: faster to create and delete for class use.
+      BackupRetentionPeriod: 0
+      Tags:
+        - Key: Name
+          Value: tee-time-db
+
+  ############################################################################
+  # API instance
+  ############################################################################
+
   TeeTimeInstance:
     Type: AWS::EC2::Instance
     Properties:
@@ -42,12 +112,21 @@ Resources:
       ImageId: "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}"
       InstanceType: t3.micro
       KeyName: vockey
+      # Learner Lab's role. It gives the instance permission to read the secret.
+      IamInstanceProfile: LabInstanceProfile
       SecurityGroupIds:
         - !GetAtt WebSecurityGroup.GroupId
+      # The !GetAtt on Database makes CloudFormation wait for RDS before it
+      # launches the instance. The exported values are only known to
+      # CloudFormation; userdata.sh writes them into .env.
       UserData:
         Fn::Base64: !Sub |
           #!/bin/bash
           set -euo pipefail
+          export MYSQL_HOST="${Database.Endpoint.Address}"
+          export MYSQL_PORT="${Database.Endpoint.Port}"
+          export MYSQL_SECRET_ID="${DatabaseSecret}"
+          export AWS_REGION="${AWS::Region}"
           curl -fsSL "https://raw.githubusercontent.com/${GitHubUsername}/tee-time-phase2/main/deploy/userdata.sh" \
             -o /tmp/tee-time-userdata.sh
           bash /tmp/tee-time-userdata.sh
@@ -59,3 +138,9 @@ Outputs:
   PublicIP:
     Description: Public IPv4 address of the instance
     Value: !GetAtt TeeTimeInstance.PublicIp
+  DatabaseEndpoint:
+    Description: RDS hostname (reachable only from the API instance)
+    Value: !GetAtt Database.Endpoint.Address
+  DatabaseSecretArn:
+    Description: Secrets Manager secret with the database user and password
+    Value: !Ref DatabaseSecret

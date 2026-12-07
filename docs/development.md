@@ -2,15 +2,12 @@
 
 How to run this project on your laptop: Python environment, tests, lint, MySQL, and the web app.
 
-
 ## Prerequisites
 
 - **Python 3.12 or newer**
 - **MySQL** (the API stores members, tee times, and bookings there)
 
-
 Confirm with `python3 --version`.
-
 
 ## 1. Create a virtual environment
 
@@ -23,7 +20,6 @@ source .venv/bin/activate
 
 `.venv` is gitignored.
 
-
 ## 2. Install libraries
 
 ```bash
@@ -32,7 +28,6 @@ pip install -e .
 ```
 
 The editable install (`-e .`) makes the `tee_time` package importable while you edit source under `src/tee_time/`.
-
 
 ## 3. Run tests
 
@@ -44,7 +39,6 @@ pytest
 
 Unit tests use the `tee_time_test` database. They leave the `tee_time` database from `.env` alone.
 
-
 ## 4. Run the linter
 
 ```bash
@@ -52,7 +46,6 @@ ruff check src
 ```
 
 Fix reported issues before you commit.
-
 
 ## 5. Configure `.env`
 
@@ -70,8 +63,9 @@ MYSQL_DATABASE=tee_time
 
 `ensure_settings()` in `src/tee_time/settings.py` loads that file and exits if `MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD`, or `MYSQL_DATABASE` is missing. `MYSQL_PORT` defaults to 3306.
 
-`ui/config.js` sets `DEPLOY_URL`. Replace `YOUR_DNS_NAME` with your hostname before you upload the pages. Local runs still call `http://127.0.0.1:5000`, because those pages are served from `127.0.0.1`.
+In production the same code connects to Amazon RDS. There, `.env` has `MYSQL_SECRET_ID` instead of `MYSQL_USER` and `MYSQL_PASSWORD`, and `ensure_settings()` reads the user and password from that Secrets Manager secret. Leave `MYSQL_SECRET_ID` out of your laptop's `.env`; without it the app uses the values above and needs no AWS credentials. The same code runs in both places with no edits.
 
+`ui/config.js` sets `DEPLOY_URL`. Replace `YOUR_DNS_NAME` with your hostname before you upload the pages. Local runs still call `http://127.0.0.1:5000`, because those pages are served from `127.0.0.1`.
 
 ## 6. Start MySQL
 
@@ -99,6 +93,7 @@ EOF
 ```
 
 
+
 ## 7. Create the tables
 
 On startup, `launch()` in `src/tee_time/app.py` calls `ClubStorage.create_schema()`, which applies only the `CREATE TABLE` statements from `scripts/schema.sql` as `CREATE TABLE IF NOT EXISTS`. It does not run the `DROP TABLE` lines, so starting the app does not wipe an existing database.
@@ -108,6 +103,7 @@ To rebuild an empty database (this drops the tables):
 ```bash
 mysql -u tee_time -ptee_time tee_time < scripts/schema.sql
 ```
+
 
 
 ## 8. Seed sample data
@@ -128,7 +124,6 @@ mysql -u tee_time -ptee_time tee_time < scripts/seed-data.sql
 ```
 
 The running app reads MySQL. `data/sample-data.json` is the same roster in JSON and is not loaded at startup.
-
 
 ## 9. Launch the API and the pages
 
