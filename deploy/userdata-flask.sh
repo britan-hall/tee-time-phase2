@@ -22,7 +22,7 @@ set -euo pipefail
 # USERNAME. DO NOT CHANGE THE REPOSITORY NAME (tee-time-phase2).
 ##############################################################################
 ##############################################################################
-REPO_URL="https://github.com/GITHUB_USERNAME/tee-time-phase2.git"
+REPO_URL="https://github.com/britan-hall/tee-time-phase2.git"
 
 APP_DIR=/home/ec2-user/tee-time-phase2
 
