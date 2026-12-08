@@ -1,10 +1,10 @@
 # Tee times
 
-In this implementation of the tee-time application, the `.html`, `.css`, and `.js` files are served separately from the Flask API.
+In this implementation of the tee-time application, the `.html`, `.css`, and `.js` files are served separately from the Flask API. On your laptop the Flask server and MySQL run on the same machine. On AWS the database is Amazon RDS (MySQL).
 
 When run locally, one web server provides the static content (`.html`, `.css`, and `.js` files) on port 8080, and a second web server runs on port 5000 to serve the API.
 
-On AWS the static content is provided by an S3 website. An Application Load Balancer receives each API request and sends it to a Flask instance in an Auto Scaling group (one to three instances). Every Flask instance uses MySQL on one database instance.
+On AWS the static content is provided by an S3 website. An Application Load Balancer receives each API request and sends it to a Flask instance in an Auto Scaling group (one to three instances). Every Flask instance uses MySQL on Amazon RDS. The database password is in Secrets Manager, and the instances read it with the Learner Lab instance profile.
 
 When the JavaScript calls the API, that call is a cross-origin request. Browsers block it unless the API explicitly allows it. This project uses [`flask-cors`](https://flask-cors.readthedocs.io/en/latest/) to send those headers.
 
@@ -19,7 +19,7 @@ The API sends `Access-Control-Allow-Origin: *`. That header tells the browser th
 |-----|----------|
 | [Development setup](docs/development.md) | Virtualenv, install, unit tests, lint, `.env`, MySQL, run the API and the pages |
 | [Deploy the pages](docs/deploy-s3.md) | Create the website bucket, set `DEPLOY_URL`, and upload `ui/` |
-| [Deploy with CloudFormation](docs/deploy-cloudformation.md) | CLI: one stack for the database instance, load balancer, and Auto Scaling group |
+| [Deploy with CloudFormation](docs/deploy-cloudformation.md) | CLI: one stack for RDS, the load balancer, and the Auto Scaling group |
 | [Design](docs/design.md) | Pages and the API, layers, tables, data types |
 | [Use cases](docs/use-cases.md) | Browse, book, members, and health |
 | [Git workflow](docs/git-workflow.md) | How the group uses git |

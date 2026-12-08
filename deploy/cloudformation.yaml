@@ -1,21 +1,20 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   Tee-time API behind an Application Load Balancer and an Auto Scaling group
-  of one to three Flask instances, all using MySQL on one database instance.
-  Flask instances use LabInstanceProfile to find the database instance by its
-  tee-time-role tag. Deleting this stack deletes the database instance and
-  the data in it. The template does not create the website bucket. User data
-  downloads deploy/userdata-db.sh and deploy/userdata-flask.sh from your
-  GitHub fork and runs them (edit REPO_URL in both and push before creating
-  the stack).
+  of one to three Flask instances, with MySQL on Amazon RDS. The database
+  password is generated into Secrets Manager; each Flask instance reads it
+  at startup with LabInstanceProfile. Deleting this stack deletes the RDS
+  database and the data in it. The template does not create the website
+  bucket. User data downloads deploy/userdata-flask.sh from your GitHub
+  fork and runs it (edit REPO_URL there and push before creating the stack).
 
 Parameters:
   GitHubUsername:
     Type: String
     Description: >-
-      Your GitHub username. The stack downloads userdata scripts from
-      https://raw.githubusercontent.com/<username>/tee-time-phase2/main/deploy/
-      Push your REPO_URL edits to main before you create the stack.
+      Your GitHub username. The stack downloads
+      https://raw.githubusercontent.com/<username>/tee-time-phase2/main/deploy/userdata-flask.sh
+      Push your REPO_URL edit to main before you create the stack.
     AllowedPattern: "^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$"
     ConstraintDescription: A GitHub username (letters, numbers, hyphens).
 
@@ -25,11 +24,11 @@ Parameters:
 
   SubnetIdA:
     Type: AWS::EC2::Subnet::Id
-    Description: The default subnet in us-east-1a. The database instance goes here.
+    Description: The default subnet in us-east-1a. The load balancer and the Auto Scaling group use it.
 
   SubnetIdB:
     Type: AWS::EC2::Subnet::Id
-    Description: The default subnet in us-east-1b.
+    Description: The default subnet in us-east-1b. The load balancer and the Auto Scaling group use it.
 
 Resources:
   BalancerSecurityGroup:
@@ -63,45 +62,59 @@ Resources:
           SourceSecurityGroupId: !GetAtt BalancerSecurityGroup.GroupId
           Description: HTTP from the load balancer
 
-  DbSecurityGroup:
+  # MySQL (3306) only from the Flask instances. Nothing on the internet can
+  # reach the database, even with the password.
+  DatabaseSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
       GroupName: tee-time-db-sg
-      GroupDescription: SG for the database instance allowing SSH and MySQL from Flask instances.
+      GroupDescription: SG for RDS allowing MySQL from Flask instances.
       VpcId: !Ref VpcId
       SecurityGroupIngress:
-        - IpProtocol: tcp
-          FromPort: 22
-          ToPort: 22
-          CidrIp: 0.0.0.0/0
-          Description: SSH
         - IpProtocol: tcp
           FromPort: 3306
           ToPort: 3306
           SourceSecurityGroupId: !GetAtt InstanceSecurityGroup.GroupId
           Description: MySQL from Flask instances
 
-  DbInstance:
-    Type: AWS::EC2::Instance
+  # Secrets Manager generates the password; nobody types or commits it.
+  # The secret's value is JSON: {"username": "tee_time", "password": "..."}.
+  DatabaseSecret:
+    Type: AWS::SecretsManager::Secret
     Properties:
-      ImageId: "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}"
-      InstanceType: t3.micro
-      KeyName: vockey
-      SubnetId: !Ref SubnetIdA
-      SecurityGroupIds:
-        - !GetAtt DbSecurityGroup.GroupId
-      UserData:
-        Fn::Base64: !Sub |
-          #!/bin/bash
-          set -euo pipefail
-          curl -fsSL "https://raw.githubusercontent.com/${GitHubUsername}/tee-time-phase2/main/deploy/userdata-db.sh" \
-            -o /tmp/tee-time-userdata.sh
-          bash /tmp/tee-time-userdata.sh
+      Description: Tee-time RDS user and password
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "tee_time"}'
+        GenerateStringKey: password
+        PasswordLength: 24
+        # RDS rejects / @ " and spaces; leaving out punctuation avoids them all.
+        ExcludePunctuation: true
+
+  # Managed MySQL in the default VPC. RDS creates the tee_time database; the
+  # app creates the tables on startup (CREATE TABLE IF NOT EXISTS).
+  Database:
+    Type: AWS::RDS::DBInstance
+    # Delete the database with the stack (the default would keep a snapshot).
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      Engine: mysql
+      DBInstanceClass: db.t3.micro
+      AllocatedStorage: "20"
+      StorageType: gp2
+      DBName: tee_time
+      # Read the user and password from the secret above.
+      MasterUsername: !Sub "{{resolve:secretsmanager:${DatabaseSecret}:SecretString:username}}"
+      MasterUserPassword: !Sub "{{resolve:secretsmanager:${DatabaseSecret}:SecretString:password}}"
+      VPCSecurityGroups:
+        - !GetAtt DatabaseSecurityGroup.GroupId
+      PubliclyAccessible: false
+      MultiAZ: false
+      # No automated backups: faster to create and delete for class use.
+      BackupRetentionPeriod: 0
       Tags:
         - Key: Name
           Value: tee-time-db
-        - Key: tee-time-role
-          Value: db
 
   LaunchTemplate:
     Type: AWS::EC2::LaunchTemplate
@@ -111,6 +124,7 @@ Resources:
         ImageId: "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}"
         InstanceType: t3.micro
         KeyName: vockey
+        # Learner Lab's role. It gives each instance permission to read the secret.
         IamInstanceProfile:
           Name: LabInstanceProfile
         SecurityGroupIds:
@@ -120,10 +134,17 @@ Resources:
             Tags:
               - Key: Name
                 Value: tee-time-flask
+        # The !GetAtt on Database makes CloudFormation wait for RDS before it
+        # creates this template. The exported values are only known to
+        # CloudFormation; userdata-flask.sh writes them into .env.
         UserData:
           Fn::Base64: !Sub |
             #!/bin/bash
             set -euo pipefail
+            export MYSQL_HOST="${Database.Endpoint.Address}"
+            export MYSQL_PORT="${Database.Endpoint.Port}"
+            export MYSQL_SECRET_ID="${DatabaseSecret}"
+            export AWS_REGION="${AWS::Region}"
             curl -fsSL "https://raw.githubusercontent.com/${GitHubUsername}/tee-time-phase2/main/deploy/userdata-flask.sh" \
               -o /tmp/tee-time-userdata.sh
             bash /tmp/tee-time-userdata.sh
@@ -164,7 +185,7 @@ Resources:
   AutoScalingGroup:
     Type: AWS::AutoScaling::AutoScalingGroup
     DependsOn:
-      - DbInstance
+      - Database
       - Listener
     Properties:
       AutoScalingGroupName: tee-time-auto-scaling
@@ -196,3 +217,9 @@ Outputs:
   LoadBalancerDNSName:
     Description: DNS name of the load balancer. Set DEPLOY_URL in ui/config.js to http:// and this name.
     Value: !GetAtt LoadBalancer.DNSName
+  DatabaseEndpoint:
+    Description: RDS hostname (reachable only from the Flask instances)
+    Value: !GetAtt Database.Endpoint.Address
+  DatabaseSecretArn:
+    Description: Secrets Manager secret with the database user and password
+    Value: !Ref DatabaseSecret

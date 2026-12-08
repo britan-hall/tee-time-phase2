@@ -1,6 +1,6 @@
 # Deploy with CloudFormation (CLI)
 
-This document explains how to launch the API with **AWS CloudFormation** and the **AWS CLI**. One stack creates the security groups, the database instance, the launch template, the load balancer, and the Auto Scaling group. Deleting the stack deletes them. The pages stay in the S3 bucket you create yourself. The template does not create that bucket.
+This document explains how to launch the API with **AWS CloudFormation** and the **AWS CLI**. One stack creates the security groups, the RDS database, the launch template, the load balancer, and the Auto Scaling group. Deleting the stack deletes them. The pages stay in the S3 bucket you create yourself. The template does not create that bucket.
 
 
 ## Prerequisites
@@ -38,7 +38,7 @@ git pull origin main
 
 **Set the repo the instances will clone**
 
-The files `deploy/userdata-db.sh` and `deploy/userdata-flask.sh` are used when an instance boots. You must change `REPO_URL` in **both** before you deploy. Near the top of each is:
+The file `deploy/userdata-flask.sh` runs when a Flask instance boots. You must change `REPO_URL` in it before you deploy. Near the top is:
 
 ```
 REPO_URL="https://github.com/YOUR_GITHUB_USERNAME/tee-time-phase2.git"
@@ -46,10 +46,10 @@ REPO_URL="https://github.com/YOUR_GITHUB_USERNAME/tee-time-phase2.git"
 
 Replace `YOUR_GITHUB_USERNAME` with your GitHub username. Do not change the repository name `tee-time-phase2`.
 
-Commit both files and push them to `main` on your fork:
+Commit the file and push it to `main` on your fork:
 
 ```bash
-git add deploy/userdata-db.sh deploy/userdata-flask.sh
+git add deploy/userdata-flask.sh
 git commit -m "set github account"
 git push origin main
 ```
@@ -67,14 +67,17 @@ The stack gives these resources fixed names: `tee-time-balancer-sg`, `tee-time-i
 
 * Security group `tee-time-balancer-sg`, allowing HTTP from anywhere
 * Security group `tee-time-instance-sg`, allowing SSH from anywhere and HTTP from `tee-time-balancer-sg`
-* Security group `tee-time-db-sg`, allowing SSH from anywhere and MySQL (port 3306) from `tee-time-instance-sg`
-* Database instance `tee-time-db` in `us-east-1a`, tagged `tee-time-role=db`. `deploy/userdata-db.sh` installs MariaDB, creates the `tee_time` database and account, and loads `scripts/schema.sql`
-* Launch template `tee-time-launch-template` (`t3.micro`, key `vockey`, `LabInstanceProfile`). `deploy/userdata-flask.sh` installs the API, and `scripts/write_dotenv.py` finds the database instance by its tag and writes `.env`
+* Security group `tee-time-db-sg`, allowing MySQL (port 3306) **only** from `tee-time-instance-sg`
+* A Secrets Manager secret holding the database user (`tee_time`) and a generated password
+* An RDS MySQL database (`db.t3.micro`, 20 GB) whose user and password come from that secret. It is not reachable from the internet
+* Launch template `tee-time-launch-template` (`t3.micro`, key `vockey`, `LabInstanceProfile`). `deploy/userdata-flask.sh` installs the API and writes `.env` with the RDS hostname and the secret ARN (no password)
 * Target group `tee-time-target-group`, health check path `/health`
 * Application load balancer `tee-time-load-balancer` in subnets `us-east-1a` and `us-east-1b`, forwarding HTTP port 80 to the target group
 * Auto Scaling group `tee-time-auto-scaling` (minimum 1, desired 1, maximum 3) with a target tracking policy on average CPU utilization at 50
 
-MySQL is installed on the database instance by its user-data script. It is not a separate AWS database. The group launches Flask instances after the database instance is running, and each one waits for MySQL before it starts Gunicorn.
+The database is Amazon RDS, not a process on an instance. The group launches Flask instances only after RDS is available. RDS creates the empty `tee_time` database. The app creates the tables when it starts.
+
+**How the password gets to the app.** Nobody types or commits it. Secrets Manager generates it, and RDS reads it from the secret when the database is created. CloudFormation passes the RDS hostname and the secret's ARN to `deploy/userdata-flask.sh`, which writes them into `.env` (with no password). When the app starts, `ensure_settings()` in `src/tee_time/settings.py` sees `MYSQL_SECRET_ID` and loads the user and password from Secrets Manager with boto3. `LabInstanceProfile` on the launch template is what allows that read.
 
 From the root of your fork, look up the default VPC and the default subnet in each Availability Zone, then create the stack. Replace `YOUR_GITHUB_USERNAME` with the same GitHub username you put in `REPO_URL`.
 
@@ -108,7 +111,7 @@ aws cloudformation create-stack \
     ParameterKey=SubnetIdB,ParameterValue="$SUBNET_B"
 ```
 
-Wait until the stack finishes creating:
+Wait until the stack finishes creating. RDS takes about 5–10 minutes, and the Auto Scaling group launches Flask instances only after the database exists:
 
 ```bash
 aws cloudformation wait stack-create-complete \
@@ -119,7 +122,7 @@ aws cloudformation wait stack-create-complete \
 
 ## After the stack is complete
 
-Read the load balancer DNS name from the stack output:
+Read the load balancer DNS name, the database endpoint, and the secret ARN from the stack outputs:
 
 ```bash
 aws cloudformation describe-stacks \
@@ -129,13 +132,13 @@ aws cloudformation describe-stacks \
   --output table
 ```
 
-**CREATE_COMPLETE does not mean the app is ready.** User data still installs packages, clones the repo, starts MySQL, and starts the API. Wait a few minutes, then:
+**CREATE_COMPLETE does not mean the app is ready.** User data still installs packages, clones the repo, and starts the API. The API creates the tables in RDS when it starts. Wait a few minutes, then:
 
 ```bash
 curl -s http://LOAD_BALANCER_DNS_NAME/health
 ```
 
-A 200 means a Flask instance can reach MySQL on the database instance. If something failed, SSH to an instance's public IPv4 address and check `/var/log/cloud-init-output.log`. Flask instances are listed on the Auto Scaling group's **Instance management** tab. The database instance is named `tee-time-db`.
+A 200 means a Flask instance can reach MySQL on RDS. If something failed, SSH to an instance's public IPv4 address and check `/var/log/cloud-init-output.log`. Flask instances are listed on the Auto Scaling group's **Instance management** tab.
 
 ```bash
 ssh -i ~/.ssh/labsuser.pem ec2-user@PUBLIC_IP
@@ -146,9 +149,33 @@ The lab key is often named `labsuser.pem`. The instance login key pair is `vocke
 In `ui/config.js`, set `DEPLOY_URL` to `http://LOAD_BALANCER_DNS_NAME` with no port, then upload the pages as described in [Deploy the pages](deploy-s3.md).
 
 
+## Load or reset sample data in RDS
+
+The database starts with empty tables. To load `scripts/seed-data.sql`, SSH to a Flask instance and run these commands. They read the password from Secrets Manager into `MYSQL_PWD`, which the `mysql` client uses without putting the password on the command line:
+
+```bash
+cd ~/tee-time-phase2
+# Export the settings from .env (host, secret ARN, region) into this shell.
+set -a; source .env; set +a
+# Read the secret's JSON and keep only the password.
+export MYSQL_PWD=$(aws secretsmanager get-secret-value --secret-id "$MYSQL_SECRET_ID" \
+  --query SecretString --output text | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')
+mysql -h "$MYSQL_HOST" -u tee_time tee_time < scripts/seed-data.sql
+```
+
+To reset, apply `scripts/schema.sql` (drops and recreates the tables) before the seed file:
+
+```bash
+mysql -h "$MYSQL_HOST" -u tee_time tee_time < scripts/schema.sql
+mysql -h "$MYSQL_HOST" -u tee_time tee_time < scripts/seed-data.sql
+```
+
+User data never runs `schema.sql`. Because every instance shares the same database, running it at boot would wipe the data each time a new instance starts.
+
+
 ## Delete the stack
 
-Deleting the stack removes the Auto Scaling group and its instances, the load balancer, the target group, the launch template, the database instance, and all three security groups. The members and bookings stored on the database instance are deleted with it. It does not delete the website bucket.
+Deleting the stack removes the Auto Scaling group and its instances, the load balancer, the target group, the launch template, the RDS database **and all of its data**, the secret, and all three security groups. Deleting RDS takes several minutes. It does not delete the website bucket.
 
 **Console**
 
