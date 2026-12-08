@@ -1,9 +1,9 @@
 #!/bin/bash
-# EC2 user-data script to install the API, MySQL, and the service.
-# This script does not upload the pages. Those are files in ui/.
+# EC2 user-data script for a Flask / gunicorn instance.
+# MySQL runs on the database instance. This script does not install it.
 #
-# When you launch an instance, paste this file into the User data field.
-# Cloud-init runs it once as root on first boot.
+# Paste this file into the User data field of the launch template.
+# Cloud-init runs it once as root on first boot of each instance.
 #
 # All output is saved to /var/log/cloud-init-output.log.
 
@@ -16,11 +16,11 @@ set -euo pipefail
 # USERNAME. DO NOT CHANGE THE REPOSITORY NAME (tee-time-phase2).
 ##############################################################################
 ##############################################################################
-REPO_URL="https://github.com/britan-hall/tee-time-phase2.git"
+REPO_URL="https://github.com/GITHUB_USERNAME/tee-time-phase2.git"
 
 APP_DIR=/home/ec2-user/tee-time-phase2
 
-yum install -y python3.12 git mariadb105-server
+yum install -y python3.12 git
 
 git clone "$REPO_URL" "$APP_DIR"
 cd "$APP_DIR"
@@ -31,26 +31,8 @@ python3.12 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/pip install -e .
 
-cat > .env <<'EOF'
-MYSQL_HOST=127.0.0.1
-MYSQL_PORT=3306
-MYSQL_USER=tee_time
-MYSQL_PASSWORD=tee_time
-MYSQL_DATABASE=tee_time
-EOF
-
-systemctl enable --now mariadb
-
-mysql -u root <<'EOF'
-CREATE DATABASE IF NOT EXISTS tee_time;
-CREATE USER IF NOT EXISTS 'tee_time'@'localhost' IDENTIFIED BY 'tee_time';
-CREATE USER IF NOT EXISTS 'tee_time'@'127.0.0.1' IDENTIFIED BY 'tee_time';
-GRANT ALL PRIVILEGES ON tee_time.* TO 'tee_time'@'localhost';
-GRANT ALL PRIVILEGES ON tee_time.* TO 'tee_time'@'127.0.0.1';
-FLUSH PRIVILEGES;
-EOF
-
-mysql -u tee_time -ptee_time tee_time < scripts/schema.sql
+# Look up the database instance by tag tee-time-role=db (LabInstanceProfile).
+.venv/bin/python scripts/write_dotenv.py
 
 # This script runs as root, but the app runs as ec2-user. Change ownership
 # to ec2-user for all files created in the previous steps.

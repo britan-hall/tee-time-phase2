@@ -1,8 +1,7 @@
 [Unit]
 Description=Tee-time app (gunicorn)
-After=network-online.target mariadb.service
+After=network-online.target
 Wants=network-online.target
-Requires=mariadb.service
 
 [Service]
 Type=simple
@@ -10,6 +9,10 @@ User=ec2-user
 Group=ec2-user
 WorkingDirectory=/home/ec2-user/tee-time-phase2
 EnvironmentFile=/home/ec2-user/tee-time-phase2/.env
+# MySQL runs on another instance. Wait until it answers before starting
+# gunicorn so we do not crash-loop while that instance is still booting.
+TimeoutStartSec=330
+ExecStartPre=/home/ec2-user/tee-time-phase2/.venv/bin/python /home/ec2-user/tee-time-phase2/scripts/wait_for_mysql.py --timeout 300
 # Bind to port 80 without running the whole process as root.
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE

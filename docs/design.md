@@ -1,6 +1,8 @@
 # Design
 
-The browser loads HTML, CSS, and JavaScript from `ui/`. Those files call the Flask API. Flask and MySQL run on one machine. Flask does not serve the pages.
+The browser loads HTML, CSS, and JavaScript from `ui/`. Those files call the Flask API. Flask does not serve the pages.
+
+When run locally, Flask and MySQL run on one machine. On AWS, an Application Load Balancer sends each API request to a Flask instance in an Auto Scaling group (one to three instances), and every Flask instance uses MySQL on a separate database instance.
 
 
 ## Pages and the API

@@ -1,25 +1,56 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  Tee-time API on a single EC2 instance with a security group for SSH and HTTP.
-  The template does not create the website bucket. User data downloads
-  deploy/userdata.sh from your GitHub fork and runs it (edit REPO_URL there
-  and push before creating the stack).
+  Tee-time API behind an Application Load Balancer and an Auto Scaling group
+  of one to three Flask instances, all using MySQL on one database instance.
+  Flask instances use LabInstanceProfile to find the database instance by its
+  tee-time-role tag. Deleting this stack deletes the database instance and
+  the data in it. The template does not create the website bucket. User data
+  downloads deploy/userdata-db.sh and deploy/userdata-flask.sh from your
+  GitHub fork and runs them (edit REPO_URL in both and push before creating
+  the stack).
 
 Parameters:
   GitHubUsername:
     Type: String
     Description: >-
-      Your GitHub username. The stack downloads
-      https://raw.githubusercontent.com/<username>/tee-time-phase2/main/deploy/userdata.sh
-      Push your REPO_URL edit to main before you create the stack.
+      Your GitHub username. The stack downloads userdata scripts from
+      https://raw.githubusercontent.com/<username>/tee-time-phase2/main/deploy/
+      Push your REPO_URL edits to main before you create the stack.
     AllowedPattern: "^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$"
     ConstraintDescription: A GitHub username (letters, numbers, hyphens).
 
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: The default VPC. The security groups, the load balancer, and the target group use it.
+
+  SubnetIdA:
+    Type: AWS::EC2::Subnet::Id
+    Description: The default subnet in us-east-1a. The database instance goes here.
+
+  SubnetIdB:
+    Type: AWS::EC2::Subnet::Id
+    Description: The default subnet in us-east-1b.
+
 Resources:
-  WebSecurityGroup:
+  BalancerSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: Tee-time API - SSH and HTTP
+      GroupName: tee-time-balancer-sg
+      GroupDescription: SG for the load balancer allowing HTTP.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: HTTP
+
+  InstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: tee-time-instance-sg
+      GroupDescription: SG for Flask instances allowing SSH and HTTP from the load balancer.
+      VpcId: !Ref VpcId
       SecurityGroupIngress:
         - IpProtocol: tcp
           FromPort: 22
@@ -29,33 +60,139 @@ Resources:
         - IpProtocol: tcp
           FromPort: 80
           ToPort: 80
-          CidrIp: 0.0.0.0/0
-          Description: HTTP
-      Tags:
-        - Key: Name
-          Value: tee-time-web
+          SourceSecurityGroupId: !GetAtt BalancerSecurityGroup.GroupId
+          Description: HTTP from the load balancer
 
-  TeeTimeInstance:
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: tee-time-db-sg
+      GroupDescription: SG for the database instance allowing SSH and MySQL from Flask instances.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+          Description: SSH
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !GetAtt InstanceSecurityGroup.GroupId
+          Description: MySQL from Flask instances
+
+  DbInstance:
     Type: AWS::EC2::Instance
     Properties:
-      # Current Amazon Linux 2023 AMI in this region (x86_64).
       ImageId: "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}"
       InstanceType: t3.micro
       KeyName: vockey
+      SubnetId: !Ref SubnetIdA
       SecurityGroupIds:
-        - !GetAtt WebSecurityGroup.GroupId
+        - !GetAtt DbSecurityGroup.GroupId
       UserData:
         Fn::Base64: !Sub |
           #!/bin/bash
           set -euo pipefail
-          curl -fsSL "https://raw.githubusercontent.com/${GitHubUsername}/tee-time-phase2/main/deploy/userdata.sh" \
+          curl -fsSL "https://raw.githubusercontent.com/${GitHubUsername}/tee-time-phase2/main/deploy/userdata-db.sh" \
             -o /tmp/tee-time-userdata.sh
           bash /tmp/tee-time-userdata.sh
       Tags:
         - Key: Name
-          Value: tee-time
+          Value: tee-time-db
+        - Key: tee-time-role
+          Value: db
+
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: tee-time-launch-template
+      LaunchTemplateData:
+        ImageId: "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}"
+        InstanceType: t3.micro
+        KeyName: vockey
+        IamInstanceProfile:
+          Name: LabInstanceProfile
+        SecurityGroupIds:
+          - !GetAtt InstanceSecurityGroup.GroupId
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: Name
+                Value: tee-time-flask
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            curl -fsSL "https://raw.githubusercontent.com/${GitHubUsername}/tee-time-phase2/main/deploy/userdata-flask.sh" \
+              -o /tmp/tee-time-userdata.sh
+            bash /tmp/tee-time-userdata.sh
+
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: tee-time-target-group
+      Port: 80
+      Protocol: HTTP
+      VpcId: !Ref VpcId
+      HealthCheckPath: /health
+      TargetType: instance
+
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: tee-time-load-balancer
+      Scheme: internet-facing
+      Type: application
+      IpAddressType: ipv4
+      SecurityGroups:
+        - !GetAtt BalancerSecurityGroup.GroupId
+      Subnets:
+        - !Ref SubnetIdA
+        - !Ref SubnetIdB
+
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+  AutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    DependsOn:
+      - DbInstance
+      - Listener
+    Properties:
+      AutoScalingGroupName: tee-time-auto-scaling
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      VPCZoneIdentifier:
+        - !Ref SubnetIdA
+        - !Ref SubnetIdB
+      TargetGroupARNs:
+        - !Ref TargetGroup
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 300
+      MinSize: "1"
+      MaxSize: "3"
+      DesiredCapacity: "1"
+
+  CpuScalingPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref AutoScalingGroup
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: 50
 
 Outputs:
-  PublicIP:
-    Description: Public IPv4 address of the instance
-    Value: !GetAtt TeeTimeInstance.PublicIp
+  LoadBalancerDNSName:
+    Description: DNS name of the load balancer. Set DEPLOY_URL in ui/config.js to http:// and this name.
+    Value: !GetAtt LoadBalancer.DNSName
