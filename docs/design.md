@@ -33,6 +33,22 @@ A JSON request follows one path:
 `ClubStorage` reads and writes the tables in `scripts/schema.sql`. The application never sees raw rows. The API never talks to MySQL.
 
 
+## Concurrent bookings (race condition)
+
+In production, several gunicorn workers on up to three EC2 instances share one RDS database, so two people can book the same tee time at the same moment. `TeeTimeApp.book()` checks the rules (not full, not already booked) against a slot it read earlier. Two requests can both pass that check and both try to fill the same open spot.
+
+`ClubStorage.add_player()` closes that gap with one transaction, following the `order-lock` example:
+
+1. `INSERT ... ON DUPLICATE KEY UPDATE` makes sure the `tee_times` row exists (two first bookings for a new slot do not collide).
+2. `SELECT ... FOR UPDATE` locks that one `tee_times` row. Any other booking for the same slot waits here until this transaction ends. Bookings for other slots are not blocked.
+3. The players are read again under the lock, and the rules are checked again: a full foursome raises `SlotFullError`, a member already on the slot raises `PlayerAlreadyBookedError`. If the player number the request saw as open was taken in the meantime, the first open number is used.
+4. The booking is inserted, and the commit releases the lock. Any error rolls the whole transaction back.
+
+The API returns 400 "foursome full" or 400 "already booked on this slot" for the losing request, not a 503. The unique and check constraints on `bookings` remain as a last safety net.
+
+`tests/test_club_storage.py` has two tests that start several bookings in separate threads at once (with a short sleep inside the lock, like `ORDER_DELAY_SECONDS` in `order-lock`): eight players for one slot end with exactly four booked, and one member booking twice ends with one booking.
+
+
 ## Tables
 
 Members, tee times, and bookings are three InnoDB tables. A player's name lives on `members`. A booking points at a member and a tee time.
