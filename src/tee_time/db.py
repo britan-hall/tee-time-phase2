@@ -11,8 +11,13 @@ from pathlib import Path
 import pymysql
 import pymysql.cursors
 
-from tee_time.store import DatabaseUnavailableError, MemberAlreadyExistsError
-from tee_time.types import MemberData, PlayerData, TeeTimeData
+from tee_time.store import (
+    DatabaseUnavailableError,
+    MemberAlreadyExistsError,
+    PlayerAlreadyBookedError,
+    SlotFullError,
+)
+from tee_time.types import MAX_PLAYERS, MemberData, PlayerData, TeeTimeData
 
 _SCHEMA = Path(__file__).resolve().parents[2] / "scripts" / "schema.sql"
 _CONNECT_TIMEOUT = 5
@@ -133,12 +138,35 @@ class ClubStorage:
         return slots[0]
 
     def add_player(self, day: date, slot_time: str, player: PlayerData) -> TeeTimeData:
+        """Add one player to a slot in a single locked transaction.
+
+        Race condition: two requests (on different gunicorn workers or
+        different EC2 instances) can both read a slot with an open spot and
+        both try to fill it. To prevent that, this method:
+
+        1. makes sure the tee_times row exists,
+        2. locks that row with SELECT ... FOR UPDATE, so any other booking
+           for the same slot waits here until this transaction ends,
+        3. re-reads the players and re-checks the rules under the lock,
+        4. inserts the booking, and commits (which releases the lock).
+
+        If the player number the caller saw as open was taken in the
+        meantime, the first open number is used instead.
+
+        Raises SlotFullError or PlayerAlreadyBookedError when the re-check
+        fails. Nothing is written in that case.
+        """
         day_text = day.isoformat()
         hhmm = hour_and_minute(slot_time)
         try:
             with self._session() as conn:
-                tee_time_id = find_or_create_tee_time(conn, day_text, hhmm)
-                insert_booking(conn, tee_time_id, player)
+                tee_time_id = lock_tee_time(conn, day_text, hhmm)
+                taken = locked_players(conn, tee_time_id)
+                number = open_number(taken, player)
+                booking = PlayerData(
+                    number=number, member_id=player.member_id, name=player.name
+                )
+                insert_booking(conn, tee_time_id, booking)
         except pymysql.Error as exc:
             raise DatabaseUnavailableError("database not reachable") from exc
         updated = self.get_tee_time(day, hhmm)
@@ -232,24 +260,68 @@ def players_for(conn: pymysql.connections.Connection, tee_time_id: int) -> list[
     ]
 
 
-def find_or_create_tee_time(
-    conn: pymysql.connections.Connection, day_text: str, hhmm: str
-) -> int:
+def lock_tee_time(conn: pymysql.connections.Connection, day_text: str, hhmm: str) -> int:
+    """Create the slot's row if needed, lock it, and return its id.
+
+    The lock lasts until the transaction commits or rolls back. The WHERE
+    clause matches slot_time exactly so MySQL uses the uq_slot index and
+    locks only this one row.
+    """
+    full_time = f"{hhmm}:00"
+    # Two first bookings for a new slot can arrive together. The duplicate
+    # insert waits for the first one, then does nothing.
+    execute(
+        conn,
+        """
+        INSERT INTO tee_times (slot_date, slot_time) VALUES (%s, %s)
+        ON DUPLICATE KEY UPDATE id = id
+        """,
+        (day_text, full_time),
+    )
     row = fetchone(
         conn,
         """
         SELECT id FROM tee_times
-        WHERE slot_date = %s AND LEFT(slot_time, 5) = %s
+        WHERE slot_date = %s AND slot_time = %s
+        FOR UPDATE
         """,
-        (day_text, hhmm),
+        (day_text, full_time),
     )
-    if row is not None:
-        return row["id"]
-    return execute(
+    return row["id"]
+
+
+def locked_players(conn: pymysql.connections.Connection, tee_time_id: int) -> dict[str, int]:
+    """Return {member_id: player_position} for the slot, read under the lock.
+
+    FOR UPDATE makes this a locking read, so it sees bookings committed by
+    the transaction we waited for (a plain SELECT could see an older snapshot).
+    """
+    rows = fetchall(
         conn,
-        "INSERT INTO tee_times (slot_date, slot_time) VALUES (%s, %s)",
-        (day_text, f"{hhmm}:00"),
+        """
+        SELECT member_id, player_position FROM bookings
+        WHERE tee_time_id = %s
+        FOR UPDATE
+        """,
+        (tee_time_id,),
     )
+    return {row["member_id"]: row["player_position"] for row in rows}
+
+
+def open_number(taken: dict[str, int], player: PlayerData) -> int:
+    """Re-check the booking rules against the locked players.
+
+    Returns the player's number, or the first open number when another
+    booking took it while this request waited for the lock.
+    """
+    if len(taken) >= MAX_PLAYERS:
+        raise SlotFullError("foursome full")
+    if player.member_id in taken:
+        raise PlayerAlreadyBookedError("already booked on this slot")
+    used = set(taken.values())
+    if player.number not in used:
+        return player.number
+    return min(number for number in range(1, MAX_PLAYERS + 1) if number not in used)
 
 
 def insert_booking(
