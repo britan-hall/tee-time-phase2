@@ -1,0 +1,117 @@
+# Manual deploy for an AWS Academy Learner Lab session.
+#
+# Before running: start the lab, then set these repository secrets from the
+# lab's AWS details (they expire with the session):
+#   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN
+# And these repository variables:
+#   GH_USERNAME  (the fork owner, used by the launch template)
+#   WEBSITE_BUCKET   (the existing static-site bucket, for example tee-time-<NAME>)
+#
+# Actions → Deploy → Run workflow. The bucket must already exist.
+
+name: Deploy
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require repository variables
+        run: |
+          if [ -z "${{ vars.GH_USERNAME }}" ] || [ -z "${{ vars.WEBSITE_BUCKET }}" ]; then
+            echo "Set repository variables GH_USERNAME and WEBSITE_BUCKET before running this workflow."
+            exit 1
+          fi
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Look up default VPC and subnets
+        id: net
+        run: |
+          vpc=$(aws ec2 describe-vpcs \
+            --filters Name=is-default,Values=true \
+            --query 'Vpcs[0].VpcId' --output text)
+          subnet_a=$(aws ec2 describe-subnets \
+            --filters Name=default-for-az,Values=true Name=availability-zone,Values=us-east-1a \
+            --query 'Subnets[0].SubnetId' --output text)
+          subnet_b=$(aws ec2 describe-subnets \
+            --filters Name=default-for-az,Values=true Name=availability-zone,Values=us-east-1b \
+            --query 'Subnets[0].SubnetId' --output text)
+          if [ "$vpc" = "None" ] || [ -z "$vpc" ] || [ "$subnet_a" = "None" ] || [ "$subnet_b" = "None" ]; then
+            echo "Could not find the default VPC or the default subnets in us-east-1a and us-east-1b."
+            exit 1
+          fi
+          echo "vpc=$vpc" >> "$GITHUB_OUTPUT"
+          echo "subnet_a=$subnet_a" >> "$GITHUB_OUTPUT"
+          echo "subnet_b=$subnet_b" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update the tee-time stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name tee-time \
+            --template-file deploy/cloudformation.yaml \
+            --parameter-overrides \
+              GitHubUsername=${{ vars.GH_USERNAME }} \
+              VpcId=${{ steps.net.outputs.vpc }} \
+              SubnetIdA=${{ steps.net.outputs.subnet_a }} \
+              SubnetIdB=${{ steps.net.outputs.subnet_b }} \
+            --no-fail-on-empty-changeset
+
+      - name: Read the load balancer DNS name
+        id: stack
+        run: |
+          dns=$(aws cloudformation describe-stacks \
+            --stack-name tee-time \
+            --query "Stacks[0].Outputs[?OutputKey=='LoadBalancerDNSName'].OutputValue" \
+            --output text)
+          if [ -z "$dns" ] || [ "$dns" = "None" ]; then
+            echo "Stack tee-time has no LoadBalancerDNSName output."
+            exit 1
+          fi
+          echo "dns=$dns" >> "$GITHUB_OUTPUT"
+
+      - name: Point config.js at the load balancer
+        run: |
+          cat > ui/config.js <<EOF
+          const DEPLOY_URL = "http://${{ steps.stack.outputs.dns }}";
+
+          const API_BASE =
+            location.hostname === "127.0.0.1" || location.hostname === "localhost"
+              ? "http://127.0.0.1:5000"
+              : DEPLOY_URL;
+          EOF
+
+      - name: Sync the site to S3
+        run: |
+          aws s3 sync ui/ "s3://${{ vars.WEBSITE_BUCKET }}" \
+            --region us-east-1 \
+            --delete \
+            --cache-control "max-age=60"
+
+      - name: Wait for the API health check
+        run: |
+          url="http://${{ steps.stack.outputs.dns }}/health"
+          for i in $(seq 1 24); do
+            if curl -fsS --max-time 10 "$url"; then
+              echo
+              echo "API is up at $url"
+              exit 0
+            fi
+            echo "Waiting for $url ($i/24)"
+            sleep 15
+          done
+          echo "Load balancer did not return /health in time. User data may still be installing."
+          exit 1
