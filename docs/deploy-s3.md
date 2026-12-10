@@ -29,6 +29,8 @@ Open **Properties**, **Static website hosting**, **Edit**. Enable it, choose **H
 
 ## Upload
 
+The [Deploy workflow](deploy-github-actions.md) writes `DEPLOY_URL` from the load balancer and syncs `ui/` for you. The steps below are the same upload by hand.
+
 Do this from your fork, after the API answers `curl -s http://PUBLIC_IP/health`. In `ui/config.js`, replace `YOUR_DNS_NAME` with that public IP, or with the Elastic IP hostname if you associated one. Leave `http://` in place. Do not add a port. Commit and push that change if the group should share it, then upload.
 
 From the project root:

@@ -2,6 +2,8 @@
 
 This document explains how to launch the API with **AWS CloudFormation** and the **AWS CLI**. One stack creates the security groups, the RDS database, the launch template, the load balancer, and the Auto Scaling group. Deleting the stack deletes them. The pages stay in the S3 bucket you create yourself. The template does not create that bucket.
 
+The same stack and the page upload can be run from GitHub Actions. See [Deploy with GitHub Actions](deploy-github-actions.md).
+
 
 ## Prerequisites
 
