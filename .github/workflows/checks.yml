@@ -1,0 +1,107 @@
+# Pull request checks. No AWS credentials.
+# Test matches the local commands in docs/development.md: ruff check src, then pytest.
+# The other jobs lint the CloudFormation template and the workflow files.
+
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: tee_time_test
+          MYSQL_USER: tee_time
+          MYSQL_PASSWORD: tee_time
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    env:
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: "3306"
+      MYSQL_USER: tee_time
+      MYSQL_PASSWORD: tee_time
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install the package and test tools
+        run: |
+          pip install -r requirements.txt
+          pip install -e .
+
+      - name: Wait for the test database
+        run: |
+          python - <<'PY'
+          import time
+          import pymysql
+
+          last_error = None
+          for _ in range(30):
+              try:
+                  conn = pymysql.connect(
+                      host="127.0.0.1",
+                      port=3306,
+                      user="tee_time",
+                      password="tee_time",
+                      database="tee_time_test",
+                  )
+                  conn.close()
+                  raise SystemExit(0)
+              except pymysql.Error as exc:
+                  last_error = exc
+                  time.sleep(2)
+          raise SystemExit(f"MySQL did not accept connections: {last_error}")
+          PY
+
+      - name: Lint
+        run: ruff check src
+
+      - name: Test
+        run: pytest
+
+  cloudformation:
+    name: CloudFormation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Lint the template
+        run: |
+          pip install cfn-lint
+          cfn-lint deploy/cloudformation.yaml
+
+  workflows:
+    name: Workflows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint workflow files
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash) 1.7.7
+          ./actionlint -color
