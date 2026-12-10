@@ -1,12 +1,14 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   Tee-time API behind an Application Load Balancer and an Auto Scaling group
-  of one to three Flask instances, with MySQL on Amazon RDS. The database
-  password is generated into Secrets Manager; each Flask instance reads it
-  at startup with LabInstanceProfile. Deleting this stack deletes the RDS
-  database and the data in it. The template does not create the website
-  bucket. User data downloads deploy/userdata-flask.sh from your GitHub
-  fork and runs it (edit REPO_URL there and push before creating the stack).
+  of one to three Flask instances, with MySQL on Amazon RDS. The load balancer
+  and a jump box are in public subnets. The Flask instances and RDS are in
+  private subnets. The database password is generated into Secrets Manager;
+  each Flask instance reads it at startup with LabInstanceProfile. Deleting
+  this stack deletes the RDS database and the data in it. The template does
+  not create the website bucket. User data downloads deploy/userdata-flask.sh
+  from your GitHub fork and runs it (edit REPO_URL there and push before
+  creating the stack).
 
 Parameters:
   GitHubUsername:
@@ -18,25 +20,159 @@ Parameters:
     AllowedPattern: "^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$"
     ConstraintDescription: A GitHub username (letters, numbers, hyphens).
 
-  VpcId:
-    Type: AWS::EC2::VPC::Id
-    Description: The default VPC. The security groups, the load balancer, and the target group use it.
-
-  SubnetIdA:
-    Type: AWS::EC2::Subnet::Id
-    Description: The default subnet in us-east-1a. The load balancer and the Auto Scaling group use it.
-
-  SubnetIdB:
-    Type: AWS::EC2::Subnet::Id
-    Description: The default subnet in us-east-1b. The load balancer and the Auto Scaling group use it.
-
 Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: tee-time-vpc
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: tee-time-igw
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: tee-time-public-a
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: tee-time-public-b
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.11.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: tee-time-private-a
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.12.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: tee-time-private-b
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: tee-time-public-rt
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARoute:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnetBRoute:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  NatEIP:
+    Type: AWS::EC2::EIP
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      Domain: vpc
+
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    DependsOn: PublicDefaultRoute
+    Properties:
+      AllocationId: !GetAtt NatEIP.AllocationId
+      SubnetId: !Ref PublicSubnetA
+      Tags:
+        - Key: Name
+          Value: tee-time-nat
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: tee-time-private-rt
+
+  PrivateDefaultRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+
+  PrivateSubnetARoute:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetBRoute:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTable
+
+  DatabaseSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Private subnets for tee-time RDS
+      SubnetIds:
+        - !Ref PrivateSubnetA
+        - !Ref PrivateSubnetB
+
   BalancerSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
       GroupName: tee-time-balancer-sg
       GroupDescription: SG for the load balancer allowing HTTP.
-      VpcId: !Ref VpcId
+      VpcId: !Ref Vpc
       SecurityGroupIngress:
         - IpProtocol: tcp
           FromPort: 80
@@ -44,18 +180,31 @@ Resources:
           CidrIp: 0.0.0.0/0
           Description: HTTP
 
-  InstanceSecurityGroup:
+  JumpSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupName: tee-time-instance-sg
-      GroupDescription: SG for Flask instances allowing SSH and HTTP from the load balancer.
-      VpcId: !Ref VpcId
+      GroupName: tee-time-jump-sg
+      GroupDescription: SG for the jump box allowing SSH from anywhere.
+      VpcId: !Ref Vpc
       SecurityGroupIngress:
         - IpProtocol: tcp
           FromPort: 22
           ToPort: 22
           CidrIp: 0.0.0.0/0
           Description: SSH
+
+  InstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: tee-time-instance-sg
+      GroupDescription: SG for Flask instances allowing SSH from the jump box and HTTP from the load balancer.
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          SourceSecurityGroupId: !GetAtt JumpSecurityGroup.GroupId
+          Description: SSH from the jump box
         - IpProtocol: tcp
           FromPort: 80
           ToPort: 80
@@ -69,7 +218,7 @@ Resources:
     Properties:
       GroupName: tee-time-db-sg
       GroupDescription: SG for RDS allowing MySQL from Flask instances.
-      VpcId: !Ref VpcId
+      VpcId: !Ref Vpc
       SecurityGroupIngress:
         - IpProtocol: tcp
           FromPort: 3306
@@ -90,8 +239,8 @@ Resources:
         # RDS rejects / @ " and spaces; leaving out punctuation avoids them all.
         ExcludePunctuation: true
 
-  # Managed MySQL in the default VPC. RDS creates the tee_time database; the
-  # app creates the tables on startup (CREATE TABLE IF NOT EXISTS).
+  # Managed MySQL in the private subnets. RDS creates the tee_time database;
+  # the app creates the tables on startup (CREATE TABLE IF NOT EXISTS).
   Database:
     Type: AWS::RDS::DBInstance
     # Delete the database with the stack (the default would keep a snapshot).
@@ -106,6 +255,7 @@ Resources:
       # Read the user and password from the secret above.
       MasterUsername: !Sub "{{resolve:secretsmanager:${DatabaseSecret}:SecretString:username}}"
       MasterUserPassword: !Sub "{{resolve:secretsmanager:${DatabaseSecret}:SecretString:password}}"
+      DBSubnetGroupName: !Ref DatabaseSubnetGroup
       VPCSecurityGroups:
         - !GetAtt DatabaseSecurityGroup.GroupId
       PubliclyAccessible: false
@@ -116,8 +266,22 @@ Resources:
         - Key: Name
           Value: tee-time-db
 
+  JumpBox:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}"
+      InstanceType: t3.micro
+      KeyName: vockey
+      SubnetId: !Ref PublicSubnetA
+      SecurityGroupIds:
+        - !GetAtt JumpSecurityGroup.GroupId
+      Tags:
+        - Key: Name
+          Value: tee-time-jump
+
   LaunchTemplate:
     Type: AWS::EC2::LaunchTemplate
+    DependsOn: PrivateDefaultRoute
     Properties:
       LaunchTemplateName: tee-time-launch-template
       LaunchTemplateData:
@@ -127,8 +291,11 @@ Resources:
         # Learner Lab's role. It gives each instance permission to read the secret.
         IamInstanceProfile:
           Name: LabInstanceProfile
-        SecurityGroupIds:
-          - !GetAtt InstanceSecurityGroup.GroupId
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: false
+            Groups:
+              - !GetAtt InstanceSecurityGroup.GroupId
         TagSpecifications:
           - ResourceType: instance
             Tags:
@@ -155,12 +322,13 @@ Resources:
       Name: tee-time-target-group
       Port: 80
       Protocol: HTTP
-      VpcId: !Ref VpcId
+      VpcId: !Ref Vpc
       HealthCheckPath: /health
       TargetType: instance
 
   LoadBalancer:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    DependsOn: PublicDefaultRoute
     Properties:
       Name: tee-time-load-balancer
       Scheme: internet-facing
@@ -169,8 +337,8 @@ Resources:
       SecurityGroups:
         - !GetAtt BalancerSecurityGroup.GroupId
       Subnets:
-        - !Ref SubnetIdA
-        - !Ref SubnetIdB
+        - !Ref PublicSubnetA
+        - !Ref PublicSubnetB
 
   Listener:
     Type: AWS::ElasticLoadBalancingV2::Listener
@@ -187,14 +355,15 @@ Resources:
     DependsOn:
       - Database
       - Listener
+      - PrivateDefaultRoute
     Properties:
       AutoScalingGroupName: tee-time-auto-scaling
       LaunchTemplate:
         LaunchTemplateId: !Ref LaunchTemplate
         Version: !GetAtt LaunchTemplate.LatestVersionNumber
       VPCZoneIdentifier:
-        - !Ref SubnetIdA
-        - !Ref SubnetIdB
+        - !Ref PrivateSubnetA
+        - !Ref PrivateSubnetB
       TargetGroupARNs:
         - !Ref TargetGroup
       HealthCheckType: ELB
@@ -223,3 +392,6 @@ Outputs:
   DatabaseSecretArn:
     Description: Secrets Manager secret with the database user and password
     Value: !Ref DatabaseSecret
+  JumpBoxPublicIp:
+    Description: Public IPv4 address of the jump box. SSH here, then to a Flask instance private IP.
+    Value: !GetAtt JumpBox.PublicIp

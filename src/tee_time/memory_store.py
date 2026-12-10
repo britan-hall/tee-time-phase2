@@ -1,7 +1,7 @@
 """In-memory ClubStore.
 
-Data lasts for this process only. The MySQL store will replace this object
-and keep the same methods. launch() starts with no members and no tee times.
+Data lasts for this process only. Tests construct this store directly.
+launch() in app.py uses ClubStorage, the MySQL store, instead.
 """
 
 from datetime import date

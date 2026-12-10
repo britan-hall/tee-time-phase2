@@ -37,7 +37,7 @@ With the venv active, and MySQL running with the `tee_time_test` database from t
 pytest
 ```
 
-Unit tests use the `tee_time_test` database. They leave the `tee_time` database from `.env` alone.
+`pytest` runs the tests in `tests/`. Tests of `ClubStorage` use the `tee_time_test` database and leave the `tee_time` database from `.env` alone. Tests of `MemoryClubStore` keep their data in memory and do not connect.
 
 ## 4. Run the linter
 
@@ -123,7 +123,7 @@ mysql -u tee_time -ptee_time tee_time < scripts/schema.sql
 mysql -u tee_time -ptee_time tee_time < scripts/seed-data.sql
 ```
 
-The running app reads MySQL. `data/sample-data.json` is the same roster in JSON and is not loaded at startup.
+The running app reads MySQL. Nothing in the repository loads `scripts/seed-data.sql` at startup.
 
 ## 9. Launch the API and the pages
 
