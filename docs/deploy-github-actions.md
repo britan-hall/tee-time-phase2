@@ -33,13 +33,12 @@ On your fork, open **Settings**, **Secrets and variables**, **Actions**.
 
 Open the **Actions** tab on the fork, choose **Deploy**, and choose **Run workflow**. The job is allowed 40 minutes. Creating the database takes about 5–10 minutes the first time.
 
-The run does five things:
+The run does four things:
 
-1. Looks up the default VPC and the default subnets in `us-east-1a` and `us-east-1b`.
-2. Runs `aws cloudformation deploy` on `deploy/cloudformation.yaml` for the stack named `tee-time`. That creates the stack when it is missing and updates it when it is already there. It does not delete the stack first. Deleting the stack would delete the RDS database and the data in it.
-3. Reads `LoadBalancerDNSName` from the stack outputs.
-4. On the runner only, writes `ui/config.js` so `DEPLOY_URL` is `http://` plus that DNS name, then syncs `ui/` to `WEBSITE_BUCKET`. The copy of `ui/config.js` in git stays `http://YOUR_DNS_NAME`.
-5. Polls `http://<load-balancer>/health` for about six minutes.
+1. Runs `aws cloudformation deploy` on `deploy/cloudformation.yaml` for the stack named `tee-time`. The template creates the VPC, the public and private subnets, and the jump box. That creates the stack when it is missing and updates it when it is already there. It does not delete the stack first. Deleting the stack would delete the RDS database and the data in it. A stack that still uses the default VPC cannot be updated into this network, so delete that stack before the first deploy of this template.
+2. Reads `LoadBalancerDNSName` from the stack outputs.
+3. On the runner only, writes `ui/config.js` so `DEPLOY_URL` is `http://` plus that DNS name, then syncs `ui/` to `WEBSITE_BUCKET`. The copy of `ui/config.js` in git stays `http://YOUR_DNS_NAME`.
+4. Polls `http://<load-balancer>/health` for about six minutes.
 
 When the run is green, open the bucket website endpoint:
 

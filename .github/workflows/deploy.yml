@@ -38,28 +38,6 @@ jobs:
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: us-east-1
 
-      - name: Look up default VPC and subnets
-        id: net
-        run: |
-          vpc=$(aws ec2 describe-vpcs \
-            --filters Name=is-default,Values=true \
-            --query 'Vpcs[0].VpcId' --output text)
-          subnet_a=$(aws ec2 describe-subnets \
-            --filters Name=default-for-az,Values=true Name=availability-zone,Values=us-east-1a \
-            --query 'Subnets[0].SubnetId' --output text)
-          subnet_b=$(aws ec2 describe-subnets \
-            --filters Name=default-for-az,Values=true Name=availability-zone,Values=us-east-1b \
-            --query 'Subnets[0].SubnetId' --output text)
-          if [ "$vpc" = "None" ] || [ -z "$vpc" ] || [ "$subnet_a" = "None" ] || [ "$subnet_b" = "None" ]; then
-            echo "Could not find the default VPC or the default subnets in us-east-1a and us-east-1b."
-            exit 1
-          fi
-          {
-            echo "vpc=$vpc"
-            echo "subnet_a=$subnet_a"
-            echo "subnet_b=$subnet_b"
-          } >> "$GITHUB_OUTPUT"
-
       - name: Create or update the tee-time stack
         run: |
           aws cloudformation deploy \
@@ -67,9 +45,6 @@ jobs:
             --template-file deploy/cloudformation.yaml \
             --parameter-overrides \
               GitHubUsername=${{ vars.GH_USERNAME }} \
-              VpcId=${{ steps.net.outputs.vpc }} \
-              SubnetIdA=${{ steps.net.outputs.subnet_a }} \
-              SubnetIdB=${{ steps.net.outputs.subnet_b }} \
             --no-fail-on-empty-changeset
 
       - name: Read the load balancer DNS name
