@@ -1,5 +1,9 @@
 # Tee times
 
+[![Test](https://github.com/cs390f26/tee-time-phase2/actions/workflows/test.yml/badge.svg)](https://github.com/cs390f26/tee-time-phase2/actions/workflows/test.yml)
+[![CloudFormation](https://github.com/cs390f26/tee-time-phase2/actions/workflows/cloudformation.yml/badge.svg)](https://github.com/cs390f26/tee-time-phase2/actions/workflows/cloudformation.yml)
+[![Workflows](https://github.com/cs390f26/tee-time-phase2/actions/workflows/workflows.yml/badge.svg)](https://github.com/cs390f26/tee-time-phase2/actions/workflows/workflows.yml)
+
 In this implementation of the tee-time application, the `.html`, `.css`, and `.js` files are served separately from the Flask API. On your laptop the Flask server and MySQL run on the same machine. On AWS the database is Amazon RDS (MySQL).
 
 When run locally, one web server provides the static content (`.html`, `.css`, and `.js` files) on port 8080, and a second web server runs on port 5000 to serve the API.
