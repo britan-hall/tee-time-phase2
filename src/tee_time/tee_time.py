@@ -4,7 +4,7 @@ Construct with a ClubStore. HTTP parsing stays in the API.
 """
 
 import secrets
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 from tee_time.store import (
     ClubStore,
@@ -261,7 +261,7 @@ def club_now(now: datetime | None) -> datetime:
     """Club-local clock. Pass now to freeze it."""
     if now is not None:
         return now
-    return datetime.now(timezone.utc).astimezone()
+    return datetime.now(UTC).astimezone()
 
 
 def member_order(member: MemberData) -> tuple[str, str]:
