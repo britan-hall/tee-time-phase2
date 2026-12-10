@@ -54,9 +54,11 @@ jobs:
             echo "Could not find the default VPC or the default subnets in us-east-1a and us-east-1b."
             exit 1
           fi
-          echo "vpc=$vpc" >> "$GITHUB_OUTPUT"
-          echo "subnet_a=$subnet_a" >> "$GITHUB_OUTPUT"
-          echo "subnet_b=$subnet_b" >> "$GITHUB_OUTPUT"
+          {
+            echo "vpc=$vpc"
+            echo "subnet_a=$subnet_a"
+            echo "subnet_b=$subnet_b"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Create or update the tee-time stack
         run: |
