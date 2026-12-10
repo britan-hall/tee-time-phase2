@@ -3,13 +3,22 @@
 These tests drop and recreate the tables. They do not use the tee_time database.
 """
 
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 import pymysql
 import pytest
 
 from tee_time.app import create_app
-from tee_time.store import DatabaseUnavailableError, MemberAlreadyExistsError
+from tee_time import db
+from tee_time.store import (
+    DatabaseUnavailableError,
+    MemberAlreadyExistsError,
+    PlayerAlreadyBookedError,
+    SlotFullError,
+)
 from tee_time.tee_time import TeeTimeApp
 from tee_time.types import MemberData, PlayerData
 
@@ -108,19 +117,18 @@ def test_add_player_rejects_a_duplicate_member_and_keeps_the_original_player(
 ):
     _store_players(club_storage, 2)
     club_storage.add_player(DAY, "08:00", player(1, "m1", "Player 1"))
-    with pytest.raises(DatabaseUnavailableError):
+    with pytest.raises(PlayerAlreadyBookedError):
         club_storage.add_player(DAY, "08:00", player(2, "m1", "Player 1"))
     assert len(club_storage.get_tee_time(DAY, "08:00").players) == 1
 
 
-def test_add_player_rejects_a_taken_player_number_and_keeps_the_original_player(
+def test_add_player_moves_to_the_next_open_number_when_the_requested_one_was_taken(
     club_storage,
 ):
     _store_players(club_storage, 2)
     club_storage.add_player(DAY, "08:00", player(1, "m1", "Player 1"))
-    with pytest.raises(DatabaseUnavailableError):
-        club_storage.add_player(DAY, "08:00", player(1, "m2", "Player 2"))
-    assert len(club_storage.get_tee_time(DAY, "08:00").players) == 1
+    updated = club_storage.add_player(DAY, "08:00", player(1, "m2", "Player 2"))
+    assert [(p.number, p.member_id) for p in updated.players] == [(1, "m1"), (2, "m2")]
 
 
 def test_add_player_rejects_a_player_number_outside_1_to_4(club_storage):
@@ -137,7 +145,7 @@ def test_add_player_rejects_a_fifth_player_and_keeps_the_foursome(club_storage):
         club_storage.add_player(
             DAY, SLOT, player(index, f"m{index}", f"Player {index}")
         )
-    with pytest.raises(DatabaseUnavailableError):
+    with pytest.raises(SlotFullError):
         club_storage.add_player(DAY, SLOT, player(1, "m5", "Player 5"))
     assert len(club_storage.get_tee_time(DAY, SLOT).players) == 4
 
@@ -178,6 +186,62 @@ def test_add_player_raises_database_unavailable_when_the_saved_slot_cannot_be_re
     monkeypatch.setattr(club_storage, "get_tee_time", lambda day, slot_time: None)
     with pytest.raises(DatabaseUnavailableError):
         club_storage.add_player(DAY, SLOT, player(1, "m1", "Ada"))
+
+
+def _book_at_once(club_storage, monkeypatch, bookings):
+    """Run every booking in its own thread, all starting together.
+
+    Like ORDER_DELAY_SECONDS in order-lock, a short sleep between the
+    re-check and the insert makes the requests overlap. Each add_player
+    opens its own connection, like separate gunicorn workers or instances.
+    Returns "ok" or the exception class name for each booking.
+    """
+    real_insert = db.insert_booking
+
+    def slow_insert(*args):
+        time.sleep(0.2)
+        real_insert(*args)
+
+    monkeypatch.setattr(db, "insert_booking", slow_insert)
+    start = threading.Barrier(len(bookings))
+
+    def book(booking):
+        start.wait()
+        try:
+            club_storage.add_player(DAY, SLOT, booking)
+            return "ok"
+        except Exception as exc:
+            return type(exc).__name__
+
+    with ThreadPoolExecutor(max_workers=len(bookings)) as pool:
+        return list(pool.map(book, bookings))
+
+
+def test_eight_players_booking_one_slot_at_once_fill_it_with_exactly_four(
+    club_storage, monkeypatch
+):
+    _store_players(club_storage, 8)
+    # Every request saw an empty slot, so every one asks for number 1.
+    bookings = [player(1, f"m{i}", f"Player {i}") for i in range(1, 9)]
+
+    results = _book_at_once(club_storage, monkeypatch, bookings)
+
+    assert sorted(results) == ["SlotFullError"] * 4 + ["ok"] * 4
+    stored = club_storage.get_tee_time(DAY, SLOT).players
+    assert [p.number for p in stored] == [1, 2, 3, 4]
+    assert len({p.member_id for p in stored}) == 4
+
+
+def test_one_member_booking_the_same_slot_twice_at_once_is_stored_once(
+    club_storage, monkeypatch
+):
+    _store_players(club_storage, 1)
+    bookings = [player(1, "m1", "Player 1"), player(2, "m1", "Player 1")]
+
+    results = _book_at_once(club_storage, monkeypatch, bookings)
+
+    assert sorted(results) == ["PlayerAlreadyBookedError", "ok"]
+    assert len(club_storage.get_tee_time(DAY, SLOT).players) == 1
 
 
 def test_ping_raises_database_unavailable_when_the_members_table_is_missing(

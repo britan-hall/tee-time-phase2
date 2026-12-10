@@ -63,4 +63,6 @@ class ClubStore(Protocol):
         """Append one player and return the updated slot.
 
         A date and time that are not stored yet start as an empty slot.
+        Raises SlotFullError or PlayerAlreadyBookedError when the slot is full
+        or the member is on it, including when another request just booked it.
         """
