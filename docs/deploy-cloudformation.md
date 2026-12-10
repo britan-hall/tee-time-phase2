@@ -40,13 +40,13 @@ git pull origin main
 
 **Set the repo the instances will clone**
 
-The file `deploy/userdata-flask.sh` runs when a Flask instance boots. You must change `REPO_URL` in it before you deploy. Near the top is:
+The file `deploy/userdata-flask.sh` runs when a Flask instance boots. Near the top, `REPO_URL` is the repository the instance clones:
 
 ```
-REPO_URL="https://github.com/YOUR_GITHUB_USERNAME/tee-time-phase2.git"
+REPO_URL="https://github.com/britan-hall/tee-time-phase2.git"
 ```
 
-Replace `YOUR_GITHUB_USERNAME` with your GitHub username. Do not change the repository name `tee-time-phase2`.
+That address is this fork. Another fork replaces `britan-hall` with its own GitHub username and leaves the repository name `tee-time-phase2` unchanged.
 
 Commit the file and push it to `main` on your fork:
 

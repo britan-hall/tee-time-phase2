@@ -25,7 +25,7 @@ The API sends `Access-Control-Allow-Origin: *`. That header tells the browser th
 | [Deploy the pages](docs/deploy-s3.md) | Create the website bucket, set `DEPLOY_URL`, and upload `ui/` |
 | [Deploy with CloudFormation](docs/deploy-cloudformation.md) | CLI: one stack for RDS, the load balancer, and the Auto Scaling group |
 | [Deploy with GitHub Actions](docs/deploy-github-actions.md) | Run that stack and publish `ui/` from the Actions tab |
-| [Design](docs/design.md) | Pages and the API, layers, tables, data types |
+| [Design](docs/design.md) | Pages, modules, tables, data types |
 | [Use cases](docs/use-cases.md) | Browse, book, members, and health |
 | [Git workflow](docs/git-workflow.md) | How the group uses git |
 

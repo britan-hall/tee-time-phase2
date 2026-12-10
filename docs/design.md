@@ -13,24 +13,44 @@ When the page is served from `127.0.0.1` or `localhost`, it calls `http://127.0.
 
 Links between pages include the `.html` suffix (`index.html`, `reserved.html`, `members.html`, `book.html?id=`). The static file server and the S3 website endpoint both serve the object key you request.
 
-A request for `/` on the API is a 404. The API serves `/health`, `/tee-times`, `/reserved`, and `/members`.
+A request for `/` on the API is a 404. Flask does not return an HTML error page. The routes are:
+
+| Method | Path | Role |
+|--------|------|------|
+| `GET` | `/health` | Whether MySQL and the `members` table are reachable |
+| `GET` | `/tee-times?date=YYYY-MM-DD` | The sixteen slots for that day |
+| `GET` | `/tee-times/{slotId}` | One slot for the book page |
+| `POST` | `/tee-times/{slotId}/bookings` | Add a member to a slot |
+| `GET` | `/reserved` | Booked slots, split into upcoming and past |
+| `GET` | `/members` | The roster |
+| `POST` | `/members` | Add a member |
+
+`slotId` looks like `2026-09-19T07:00:00`.
 
 The pages and the API are different origins. The browser will not let the page read the API response unless the API allows that origin. Flask sends `Access-Control-Allow-Origin: *`, so any page may call this API. This API has no login and sets no cookies, so the header does not expose a session. An API that kept a user logged in would name the one allowed origin and would not use `*`.
 
 The bucket has no CORS configuration. The header comes from Flask.
 
 
-## Flask layers
+## Modules
+
+Pages live in `ui/`. Python lives in `src/tee_time/`.
+
+| Module | Role |
+|--------|------|
+| `app.py` | HTTP. `create_app` builds the routes. `launch` wires settings, MySQL, and Flask, and is what `python -m tee_time.app` runs. |
+| `tee_time.py` | `TeeTimeApp`. Club rules: the sixteen daily times, booking checks, member ids. It calls a `ClubStore` and never sees SQL rows. |
+| `store.py` | The `ClubStore` protocol and the storage exceptions (`DatabaseUnavailableError`, `SlotFullError`, and the rest). |
+| `db.py` | `ClubStorage`, the MySQL `ClubStore`. `launch` uses this one. `create_schema` applies the `CREATE TABLE` statements from `scripts/schema.sql` and skips the `DROP TABLE` lines. |
+| `memory_store.py` | `MemoryClubStore`, a `ClubStore` kept in dictionaries. Tests use it. `launch` does not. |
+| `types.py` | `MemberData`, `TeeTimeData`, and the views the JSON responses are built from. |
+| `settings.py` | Loads `.env`. On AWS, `MYSQL_SECRET_ID` makes it read the database user and password from Secrets Manager. |
 
 A JSON request follows one path:
 
-**app.py → TeeTimeApp → ClubStorage**
+**app.py → TeeTimeApp → ClubStore**
 
-1. **API** (`app.py`) — handles HTTP: parse requests, call `TeeTimeApp`, return responses.
-2. **Application** (`TeeTimeApp`) — handles business logic: the rules and workflows of the country club (listing tee times, listing members, adding a member, booking a player).
-3. **DB** (`ClubStorage`) — interacts with MySQL: turn application requests into SQL and turn rows into data the application can use.
-
-`ClubStorage` reads and writes the tables in `scripts/schema.sql`. The application never sees raw rows. The API never talks to MySQL.
+On the laptop and on AWS the store is `ClubStorage`. A test that does not need MySQL passes a `MemoryClubStore` instead. The API does not import `pymysql`.
 
 
 ## Tables
@@ -114,7 +134,7 @@ TeeTimeData(
 )
 ```
 
-List members: every `members` row, sorted by name, then id. List a day: `tee_times` for that date, then the sixteen default times from 07:00 through 14:30, every 30 minutes. A default time with no row is an empty slot. Add member: insert a new eight-hex id. Load one slot: match `slot_date` and `slot_time`. Book: insert a `bookings` row, creating the `tee_times` row when that date and time are not stored yet.
+List members: every `members` row, sorted by name, then id. List a day: the sixteen default times from 07:00 through 14:30, every 30 minutes. A default time with no row is an empty slot. A stored time outside those sixteen, such as `07:10` in `scripts/seed-data.sql`, is not on the day grid. Reserved still lists it when it has a booking. Add member: insert a new eight-hex id from `secrets.token_hex(4)`. Load one slot: match `slot_date` and `slot_time`, or treat a default time with no row as an empty slot. Book: insert a `bookings` row, creating the `tee_times` row when that date and time are not stored yet.
 
 
 ### Member view

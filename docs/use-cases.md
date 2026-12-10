@@ -27,7 +27,7 @@ The site lists tee times, books an open slot for a member, and lists and adds me
 
 | Situation | Result |
 |-----------|--------|
-| Bad URL | Not-found page. |
+| Bad URL | No matching file in `ui/`. The static server returns 404. |
 | Database down | Unavailable. An empty list is not shown in place of the failure. |
 
 **After:** Nothing is written.
@@ -72,7 +72,7 @@ The site lists tee times, books an open slot for a member, and lists and adds me
 | Situation | Result |
 |-----------|--------|
 | No members | “No members”. The add form stays on the page. Booking fails until a member exists ([UC-4](#uc-4-add-a-member)). |
-| Bad URL | Not-found page. |
+| Bad URL | No matching file in `ui/`. The static server returns 404. |
 | Database down | 503. |
 
 **After:** Nothing is written.
