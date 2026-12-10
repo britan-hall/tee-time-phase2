@@ -10,9 +10,15 @@ from tee_time.db import (
     execute,
     fetchall,
     fetchone,
-    find_or_create_tee_time,
+    lock_tee_time,
+    open_number,
 )
-from tee_time.store import DatabaseUnavailableError, MemberAlreadyExistsError
+from tee_time.store import (
+    DatabaseUnavailableError,
+    MemberAlreadyExistsError,
+    PlayerAlreadyBookedError,
+    SlotFullError,
+)
 from tee_time.types import MemberData, PlayerData
 
 # --- Health & Setup Tests ---
@@ -286,15 +292,37 @@ def test_as_hhmm_formats_a_timedelta_as_hh_mm():
     assert as_hhmm(timedelta(hours=14, minutes=30)) == "14:30"
 
 
-def test_find_or_create_tee_time_returns_the_existing_row_id():
-    with patch("tee_time.db.fetchone", return_value={"id": 4}):
-        assert find_or_create_tee_time(MagicMock(), "2099-06-15", "07:00") == 4
-
-
-def test_find_or_create_tee_time_inserts_date_and_hhmmss_when_no_row_exists():
+def test_lock_tee_time_inserts_if_missing_then_locks_the_row_with_for_update():
     with (
-        patch("tee_time.db.fetchone", return_value=None),
-        patch("tee_time.db.execute", return_value=8) as insert_slot,
+        patch("tee_time.db.execute") as insert_slot,
+        patch("tee_time.db.fetchone", return_value={"id": 4}) as select_slot,
     ):
-        assert find_or_create_tee_time(MagicMock(), "2099-06-15", "07:00") == 8
+        assert lock_tee_time(MagicMock(), "2099-06-15", "07:00") == 4
+    assert "ON DUPLICATE KEY" in insert_slot.call_args.args[1]
     assert insert_slot.call_args.args[2] == ("2099-06-15", "07:00:00")
+    assert "FOR UPDATE" in select_slot.call_args.args[1]
+    # Exact match on slot_time, so MySQL locks one row through the uq_slot index.
+    assert select_slot.call_args.args[2] == ("2099-06-15", "07:00:00")
+
+
+def _player(number, member_id="m9"):
+    return PlayerData(number=number, member_id=member_id, name="Player")
+
+
+def test_open_number_keeps_the_requested_number_when_it_is_still_open():
+    assert open_number({"m1": 1}, _player(2)) == 2
+
+
+def test_open_number_uses_the_first_open_number_when_another_booking_took_it():
+    assert open_number({"m1": 1, "m2": 3}, _player(3)) == 2
+
+
+def test_open_number_raises_slot_full_when_four_players_are_locked_in():
+    taken = {"m1": 1, "m2": 2, "m3": 3, "m4": 4}
+    with pytest.raises(SlotFullError):
+        open_number(taken, _player(1))
+
+
+def test_open_number_raises_already_booked_when_the_member_is_on_the_slot():
+    with pytest.raises(PlayerAlreadyBookedError):
+        open_number({"m9": 1}, _player(2))
